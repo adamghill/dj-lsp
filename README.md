@@ -106,3 +106,7 @@ require('lspconfig').django_settings.setup {}
 ## License
 
 MIT
+
+The ORM support is derived from
+[django-qs-lsp](https://pypi.org/project/django-qs-lsp/) (MIT, © 2025 Joshua Brown); its notice is in
+[LICENSE](LICENSE).
