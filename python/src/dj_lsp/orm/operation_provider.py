@@ -41,9 +41,6 @@ class OperationProvider:
 
     def __init__(self, model_loader: Any) -> None:
         self.model_loader = model_loader
-        from dj_lsp.orm.manager_analyzer import ManagerCapabilityAnalyzer
-
-        self.manager_analyzer = ManagerCapabilityAnalyzer()
 
     def get_operation_data(
         self,
@@ -62,18 +59,22 @@ class OperationProvider:
         if not manager_info:
             return {"fields": [], "lookups": []}
 
-        capabilities = self._analyze_manager_capabilities(manager_info)
-
-        if operation_name not in capabilities.get("operations", set()):
+        if operation_name not in manager_info.operations:
             return {"fields": [], "lookups": []}
+
+        model_info = model_info.for_operation(operation_name)
+        available_models = {
+            name: model.for_operation(operation_name)
+            for name, model in (available_models or {}).items()
+        }
 
         normalized_typed = (typed_content or "").strip()
         data = {"fields": [], "lookups": []}
 
         if operation_name in {"select_related", "prefetch_related"}:
-            data = self.get_model_fields(model_name, normalized_typed, available_models)
+            data = self.get_model_fields(model_info, normalized_typed, available_models)
         elif operation_name in {"annotate", "aggregate"}:
-            data = self.get_model_fields(model_name, normalized_typed, available_models)
+            data = self.get_model_fields(model_info, normalized_typed, available_models)
             # Add some common functions/aggregates if appropriate
             # This is a bit of a placeholder, we could get the full list from a catalog
             data["functions"] = [
@@ -97,27 +98,17 @@ class OperationProvider:
                 "Length",
             ]
         else:
-            data = self.get_model_fields(model_name, normalized_typed, available_models)
+            data = self.get_model_fields(model_info, normalized_typed, available_models)
 
         return data
 
-    def _analyze_manager_capabilities(self, manager_info: Any) -> dict[str, Any]:
-        """Analyze manager capabilities."""
-        if hasattr(manager_info, "instance") and manager_info.instance:
-            return self.manager_analyzer.analyze_manager_capabilities(manager_info.instance)
-        return {"operations": set(), "manager_type": "Unknown"}
-
     def get_model_fields(
         self,
-        model_name: str,
+        base_model: Any,
         field_path: str = "",
         available_models: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Get model fields for completion."""
-        base_model = self.model_loader.get_model_info(model_name)
-        if not base_model:
-            return {"fields": [], "lookups": []}
-
         # Case 1: Empty input - return all base model fields
         if not field_path:
             return self._get_base_model_fields(base_model, available_models)

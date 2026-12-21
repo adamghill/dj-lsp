@@ -206,7 +206,8 @@ class ParsoParser:
     def _extract_orm_call_info(self, node: Any) -> dict[str, Any] | None:
         """Extract ORM call information from an expression node."""
         # Get the string representation of the node
-        code = node.get_code().strip()
+        # include_prefix=False: the prefix holds any comment above the statement
+        code = node.get_code(include_prefix=False).strip()
 
         # Match Model.manager.operation( with a regex.
         pattern = r"(\w+)\.(\w+)\.(\w+)\s*\("

@@ -58,6 +58,8 @@ class ORMHoverFeature:
         if not model_info:
             return None
 
+        model_info = model_info.for_operation(orm_context.operation_name)
+
         # Get field info
         field_name = orm_context.field_name
         word_range = None
@@ -93,7 +95,7 @@ class ORMHoverFeature:
             )
 
         # 2. Check if it's a field path, e.g. name__, author__name or name__icontains
-        resolved = self._resolve_field_path(model_info, field_name)
+        resolved = self._resolve_field_path(model_info, field_name, orm_context.operation_name)
         if resolved:
             field_path, field_analysis, lookup_name = resolved
             field_dict = (
@@ -127,7 +129,9 @@ class ORMHoverFeature:
 
         return None
 
-    def _resolve_field_path(self, model_info: Any, path: str) -> tuple[str, Any, str | None] | None:
+    def _resolve_field_path(
+        self, model_info: Any, path: str, operation_name: str
+    ) -> tuple[str, Any, str | None] | None:
         """Resolve a lookup path the way Django does, following relations.
 
         Returns the path to the last field (``author__name``), that field's analysis, and the
@@ -152,6 +156,8 @@ class ORMHoverFeature:
                 if available_models is None:
                     available_models = self.model_loader.load_models() or {}
                 related_model = available_models.get(field_analysis.related_model)
+                if related_model:
+                    related_model = related_model.for_operation(operation_name)
                 if related_model and rest[0] in related_model.fields:
                     current_model = related_model
                     continue

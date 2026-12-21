@@ -102,3 +102,43 @@ async def test_hover_on_lookup_after_related_path(client, open_document):
     assert docs is not None
     assert "icontains" in docs
     assert "Case-insensitive containment test" in docs
+
+
+async def complete_at(client, open_document, text: str) -> set[str]:
+    text, position = cursor_at("from myapp.models import Author, MyModel\n\n" + text)
+    return set(await complete(client, open_document(VIEWS_PATH, text), position))
+
+
+async def test_filter_completes_a_model_with_translated_help_text(client, open_document):
+    # Django's own User uses gettext_lazy for verbose_name and help_text
+    labels = await complete_at(client, open_document, "User.objects.filter(<|>)\n")
+
+    assert {"username", "is_staff"} <= labels
+
+
+async def test_hover_on_field_with_translated_help_text(client, open_document):
+    docs = await hover_at(client, open_document, 'User.objects.filter(user<|>name="x")\n')
+
+    assert docs is not None
+    assert "150 characters or fewer" in docs
+    assert "NOT_PROVIDED" not in docs
+
+
+async def test_completes_below_a_comment(client, open_document):
+    labels = await complete_at(client, open_document, "# recent\nMyModel.objects.filter(<|>)\n")
+
+    assert "name" in labels
+
+
+async def test_reverse_relation_uses_its_query_name_in_filter(client, open_document):
+    labels = await complete_at(client, open_document, "Author.objects.filter(<|>)\n")
+
+    assert {"mymodel", "mymodel__name"} <= labels
+    assert not any(label.startswith("mymodel_set") for label in labels)
+
+
+async def test_reverse_relation_uses_its_accessor_in_prefetch_related(client, open_document):
+    labels = await complete_at(client, open_document, "Author.objects.prefetch_related(<|>)\n")
+
+    assert "mymodel_set" in labels
+    assert "mymodel" not in labels

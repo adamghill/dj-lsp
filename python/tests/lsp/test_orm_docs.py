@@ -27,7 +27,7 @@ def test_completion_has_help_text():
         verbose_name="My Model",
         verbose_name_plural="My Models",
         fields={"name": field_analysis},
-        managers={"objects": MagicMock()},
+        managers={"objects": MagicMock(operations={"filter", "get"})},
     )
 
     model_loader.get_model_info.return_value = model_info
@@ -74,7 +74,7 @@ def test_isnull_boolean_completions():
         verbose_name="My Model",
         verbose_name_plural="My Models",
         fields={"name": field_analysis},
-        managers={"objects": MagicMock()},
+        managers={"objects": MagicMock(operations={"filter", "get"})},
     )
 
     model_loader.get_model_info.return_value = model_info
@@ -129,7 +129,7 @@ def test_completion_with_underscore_prefix():
         verbose_name="Thread",
         verbose_name_plural="Threads",
         fields={"thread_id": field_analysis},
-        managers={"objects": MagicMock()},
+        managers={"objects": MagicMock(operations={"filter", "get"})},
     )
 
     model_loader.get_model_info.return_value = model_info
