@@ -1,3 +1,5 @@
+import? '../django-lib-conventions/release.justfile'
+
 py := "cd python &&"
 
 # List commands
@@ -50,3 +52,7 @@ catalog-download *ARGS:
 # Build the VS Code extension (.vsix) with the current Python source and catalog
 vsix:
     cd vscode && npm run package
+
+# The extension's version follows the Python package's: `just release` calls this after `uv version`
+_release-version VERSION:
+    cd vscode && npm version --no-git-tag-version --allow-same-version "{{ VERSION }}"
