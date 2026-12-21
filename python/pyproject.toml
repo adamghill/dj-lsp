@@ -54,6 +54,7 @@ dev = [
 Homepage = "https://github.com/adamghill/dj-lsp"
 Source = "https://github.com/adamghill/dj-lsp"
 Issues = "https://github.com/adamghill/dj-lsp/issues"
+Changelog = "https://github.com/adamghill/dj-lsp/blob/main/CHANGELOG.md"
 
 [project.scripts]
 dj-lsp = "dj_lsp.server:main"

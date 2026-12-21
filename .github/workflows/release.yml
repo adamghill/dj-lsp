@@ -1,6 +1,8 @@
 name: release
 
-# Push a tag vX.Y.Z whose version matches python/pyproject.toml and vscode/package.json.
+# Push a tag vX.Y.Z whose version matches python/pyproject.toml and vscode/package.json, and
+# that has a `## X.Y.Z` section in CHANGELOG.md (`just release X.Y.Z` makes all three); that
+# section is the GitHub release's notes.
 # PyPI: trusted publishing; configure the "pypi" environment and this workflow as a trusted
 # publisher on PyPI. VS Code Marketplace: publishes only when the VSCE_PAT secret is set.
 on:
@@ -30,6 +32,10 @@ jobs:
           extension_version=$(node -p "require('./vscode/package.json').version")
           test "v$python_version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != python v$python_version"; exit 1; }
           test "v$extension_version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != extension v$extension_version"; exit 1; }
+      - name: Take the release notes from CHANGELOG.md
+        run: |
+          awk -v h="## ${GITHUB_REF_NAME#v}" '$0==h{f=1;next} /^## /{f=0} f' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" || { echo "CHANGELOG.md has no notes for $GITHUB_REF_NAME"; exit 1; }
       - name: Build sdist and wheel
         working-directory: python
         run: uv build
@@ -47,6 +53,6 @@ jobs:
         working-directory: vscode
         run: vsce publish --packagePath *.vsix
       - name: GitHub release
-        run: gh release create "$GITHUB_REF_NAME" python/dist/* vscode/*.vsix --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" python/dist/* vscode/*.vsix --notes-file "$RUNNER_TEMP/notes.md"
         env:
           GH_TOKEN: ${{ github.token }}
