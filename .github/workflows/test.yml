@@ -41,9 +41,10 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install package + Django
+        # --python: setup-uv points VIRTUAL_ENV at the repo root's .venv, not python/.venv
         run: |
           uv venv
-          uv pip install -e . --group dev "${{ matrix.django }}"
+          uv pip install --python .venv -e . --group dev "${{ matrix.django }}"
       - name: Run tests
         # A hung test dumps every thread's traceback after 3 minutes instead of a silent timeout
         run: .venv/bin/python -m pytest -v -o faulthandler_timeout=180
