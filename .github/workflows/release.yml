@@ -1,11 +1,11 @@
 name: release
 
-# Push a tag vX.Y.Z whose version matches python/pyproject.toml and vscode/package.json.
+# Push a tag X.Y.Z whose version matches python/pyproject.toml and vscode/package.json.
 # PyPI: trusted publishing; configure the "pypi" environment and this workflow as a trusted
 # publisher on PyPI. VS Code Marketplace: publishes only when the VSCE_PAT secret is set.
 on:
   push:
-    tags: ["v*"]
+    tags: ["[0-9]+.[0-9]+.[0-9]+"]
 
 jobs:
   publish:
@@ -28,8 +28,8 @@ jobs:
         run: |
           python_version=$(python3 -c "import tomllib; print(tomllib.load(open('python/pyproject.toml', 'rb'))['project']['version'])")
           extension_version=$(node -p "require('./vscode/package.json').version")
-          test "v$python_version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != python v$python_version"; exit 1; }
-          test "v$extension_version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != extension v$extension_version"; exit 1; }
+          test "$python_version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != python $python_version"; exit 1; }
+          test "$extension_version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != extension $extension_version"; exit 1; }
       - name: Build sdist and wheel
         working-directory: python
         run: uv build
