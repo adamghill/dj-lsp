@@ -28,6 +28,10 @@ fmt:
     {{ py }} .venv/bin/ruff format src tests scripts
     {{ py }} .venv/bin/ruff check --fix src tests scripts
 
+# Functions with a cyclomatic complexity over MAX: a reason to look, not to split. Never fails
+complexity MAX="10":
+    {{ py }} .venv/bin/ruff check --select C901 --config "lint.mccabe.max-complexity={{ MAX }}" --output-format concise --exit-zero src
+
 # Type-check the package code with ty
 type *ARGS:
     {{ py }} .venv/bin/ty check {{ ARGS }}
