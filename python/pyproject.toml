@@ -42,6 +42,7 @@ orm = [
 [dependency-groups]
 dev = [
     "pytest>=8.4.2",
+    "pytest-cov",
     "pytest-asyncio>=0.21",
     # Include ORM deps for development
     "django>=5.2",
@@ -76,6 +77,16 @@ filterwarnings = [
     # pygls 2.0.1 calls a function Python 3.14 deprecates; nothing to fix on our side.
     "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning:pygls",
 ]
+
+[tool.coverage.run]
+branch = true
+
+[tool.coverage.report]
+# No fail_under: coverage finds untested code, it isn't a target.
+show_missing = true
+skip_covered = true
+skip_empty = true
+sort = "cover"
 
 [tool.ruff]
 src = ["src", "tests", "scripts"]
