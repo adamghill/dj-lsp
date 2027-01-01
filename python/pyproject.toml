@@ -41,7 +41,8 @@ orm = [
 
 [dependency-groups]
 dev = [
-    "pytest>=8.4.2",
+    "pytest>=9",
+    "typeguard>=4.8",
     "pytest-cov",
     "pytest-asyncio>=0.21",
     # Include ORM deps for development
@@ -63,9 +64,9 @@ dj-lsp = "dj_lsp.server:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/dj_lsp"]
 
-[tool.pytest.ini_options]
+[tool.pytest]
 minversion = "6.0"
-addopts = "-ra -q"
+addopts = ["-ra", "-q", "--typeguard-packages=dj_lsp"]
 testpaths = [
     "tests",
 ]
