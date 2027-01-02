@@ -32,6 +32,11 @@ Built with `pygls` and `lsprotocol`.
 > server.workspace_configuration(params, callback=lambda cfg: handle(cfg))
 > ```
 
+### ORM features (`python/src/dj_lsp/orm`)
+- The server never calls `django.setup()`. `model_worker.py` does, in a child process, and pickles plain `ModelInfo` values back to `ModelLoader`; saving a project file reloads them in the background ([ADR 0001](docs/adr/0001-load-models-in-a-child-process.md)).
+- A reverse relation is keyed by its query name (`book`); `select_related` and `prefetch_related` take its accessor (`book_set`), which `ModelInfo.for_operation` maps to.
+- Known bugs and gaps are in [docs/follow-ups.md](docs/follow-ups.md); decisions are in `docs/adr/`.
+
 ### 3. VS Code Extension (`/vscode`)
 A TypeScript wrapper that bundles the Python LSP server.
 - The extension packages the Python source and the JSON catalog into a VSIX (`just vsix`).

@@ -1,8 +1,8 @@
 """
 Document cache manager for ORM operations.
 
-This module provides intelligent caching of Django models and document
-information to avoid reloading on every completion request.
+Caches each open document's source and the ORM operations found in it. The models themselves
+are cached by ``ModelLoader``.
 """
 
 import logging
@@ -33,10 +33,9 @@ class ORMOperation:
 
 class DocumentCache:
     """
-    Cache manager for documents and Django models.
+    Cache manager for documents.
 
     Provides:
-    - Models loaded once per workspace and cached
     - Document information cached with proper invalidation
     - ORM operations cached with position ranges
     - Thread-safe access
@@ -44,11 +43,6 @@ class DocumentCache:
 
     def __init__(self, model_loader: Any) -> None:
         self.model_loader = model_loader
-
-        # Cache for Django models
-        self._model_cache: dict[str, dict[str, Any]] = {}
-        self._model_cache_timestamps: dict[str, float] = {}
-        self._model_cache_lock = threading.RLock()
 
         # Cache for document information
         self._document_cache: dict[str, dict[str, Any]] = {}
@@ -64,53 +58,9 @@ class DocumentCache:
         self._orm_operations_timestamps: dict[str, float] = {}
         self._orm_operations_lock = threading.RLock()
 
-        # Track loaded workspaces
-        self._loaded_workspaces: set[str] = set()
-        self._workspace_lock = threading.RLock()
-
         # Cache TTL settings
-        self._model_cache_ttl = 300  # 5 minutes
         self._document_cache_ttl = 60  # 1 minute
         self._orm_operations_ttl = 30  # 30 seconds
-
-    def get_models_for_workspace(self, workspace_root: str) -> dict[str, Any]:
-        """Get Django models for a workspace with caching."""
-        with self._model_cache_lock:
-            current_time = time.time()
-
-            if workspace_root in self._model_cache:
-                cache_time = self._model_cache_timestamps.get(workspace_root, 0)
-                if current_time - cache_time < self._model_cache_ttl:
-                    return self._model_cache[workspace_root]
-                else:
-                    self._model_cache.pop(workspace_root, None)
-                    self._model_cache_timestamps.pop(workspace_root, None)
-
-            try:
-                models = self.model_loader.load_models(workspace_root)
-                if not models:
-                    return {}
-
-                self._model_cache[workspace_root] = models
-                self._model_cache_timestamps[workspace_root] = current_time
-
-                with self._workspace_lock:
-                    self._loaded_workspaces.add(workspace_root)
-
-                return models
-
-            except Exception as e:  # noqa: BLE001 - loading models runs Django and the user's app code
-                logger.error("Failed to load models for %s: %s", workspace_root, e)
-                return {}
-
-    def invalidate_workspace_models(self, workspace_root: str) -> None:
-        """Invalidate cached models for a workspace."""
-        with self._model_cache_lock:
-            self._model_cache.pop(workspace_root, None)
-            self._model_cache_timestamps.pop(workspace_root, None)
-
-        with self._workspace_lock:
-            self._loaded_workspaces.discard(workspace_root)
 
     def cache_document_source(self, document_uri: str, source: str) -> None:
         """Cache document source code."""
@@ -189,10 +139,6 @@ class DocumentCache:
 
     def clear_all(self) -> None:
         """Clear all cached data."""
-        with self._model_cache_lock:
-            self._model_cache.clear()
-            self._model_cache_timestamps.clear()
-
         with self._document_cache_lock:
             self._document_cache.clear()
             self._document_cache_timestamps.clear()
@@ -203,6 +149,3 @@ class DocumentCache:
         with self._orm_operations_lock:
             self._orm_operations_cache.clear()
             self._orm_operations_timestamps.clear()
-
-        with self._workspace_lock:
-            self._loaded_workspaces.clear()

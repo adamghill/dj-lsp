@@ -53,13 +53,15 @@ class FieldAnalysis:
     help_text: str
     null: bool
     blank: bool
-    default: Any | None
+    default: str | None  # its repr; None when the field has no default
     lookups: list[FieldLookup] = field(default_factory=list)
     max_length: int | None = None
-    choices: Any | None = None
+    choices: list[tuple[str, str]] | None = None
     related_model: str | None = None
     related_app: str | None = None
     docstring: str | None = None
+    # A reverse relation's attribute on the model (book_set); `name` is what queries use (book)
+    accessor: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary format."""
@@ -149,12 +151,13 @@ class FieldAnalyzer:
         field_analysis = FieldAnalysis(
             type=field_obj.__class__.__name__,
             name=field_obj.name,
-            verbose_name=getattr(field_obj, "verbose_name", field_obj.name),
-            help_text=getattr(field_obj, "help_text", ""),
+            # str(): these are often gettext_lazy proxies, which str.join() rejects
+            verbose_name=str(getattr(field_obj, "verbose_name", None) or field_obj.name),
+            help_text=str(getattr(field_obj, "help_text", None) or ""),
             docstring=_get_field_docstring(field_obj),
             null=getattr(field_obj, "null", False),
             blank=getattr(field_obj, "blank", False),
-            default=getattr(field_obj, "default", None),
+            default=_describe_default(field_obj),
             lookups=lookups,
         )
 
@@ -162,7 +165,9 @@ class FieldAnalyzer:
             field_analysis.max_length = field_obj.max_length
 
         if hasattr(field_obj, "choices") and field_obj.choices:
-            field_analysis.choices = field_obj.choices
+            field_analysis.choices = [
+                (str(value), str(label)) for value, label in field_obj.flatchoices
+            ]
 
         # Handle related fields
         if isinstance(field_obj, _RelatedField) and getattr(field_obj, "related_model", None):
@@ -176,6 +181,14 @@ class FieldAnalyzer:
         """Clear the lookup cache."""
         FieldAnalyzer.get_field_lookups.cache_clear()
         logger.debug("Field lookup cache cleared")
+
+
+def _describe_default(field_obj: Any) -> str | None:
+    """The field's default as source-like text, or None when it has none."""
+    if not field_obj.has_default():
+        return None
+    default = field_obj.default
+    return getattr(default, "__qualname__", None) or repr(default)
 
 
 def _get_field_docstring(field_obj: Any) -> str | None:

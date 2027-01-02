@@ -36,12 +36,11 @@ jobs:
           - { python: "3.12", django: "django>=6.1,<7.0" }
           - { python: "3.14", django: "django>=5.2,<6.0" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Install package + Django
-        # --python: setup-uv points VIRTUAL_ENV at the repo root's .venv, not python/.venv
         run: |
           uv venv
           uv pip install --python .venv -e . --group dev "${{ matrix.django }}"
@@ -55,8 +54,8 @@ jobs:
     if: github.event_name == 'push' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
       - name: Install dev tools
         run: uv sync --group dev
       - name: Lint Python
@@ -70,8 +69,8 @@ jobs:
     if: github.event_name == 'push' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
       - name: Build sdist and wheel
         run: uv build
       - name: Install the wheel and start the server
@@ -79,7 +78,7 @@ jobs:
           uv venv /tmp/wheel-check
           uv pip install --python /tmp/wheel-check dist/*.whl
           /tmp/wheel-check/bin/python -c "import dj_lsp.server, dj_lsp.catalog; assert dj_lsp.server.catalog.get('DEBUG')"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 20
           cache: npm
@@ -91,7 +90,7 @@ jobs:
           npm install -g @vscode/vsce@3
           npm run compile
           npm run package
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: |
