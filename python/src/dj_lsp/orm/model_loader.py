@@ -1,68 +1,39 @@
 """
 Model loading and caching.
 
-This module handles loading Django models from the project and caching
-them for efficient access by LSP features.
+Models are read by a short-lived child process (``model_worker``), never in the server's own
+process. Django's app registry can't be set up twice, so a syntax error in the user's project
+would otherwise break ORM features until the server restarts, and an edited model would never be
+seen. See docs/adr/0001-load-models-in-a-child-process.md.
 
-Django is an optional dependency - this module gracefully handles
-cases where Django is not installed.
+``introspect_models`` runs in the child; ``ModelLoader`` runs in the server.
 """
 
 import logging
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+import os
+import pickle
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
 
-if TYPE_CHECKING:
-    from dj_lsp.orm.field_analyzer import FieldAnalysis
+from dj_lsp.orm.feature_detection import DJANGO_AVAILABLE
+from dj_lsp.orm.field_analyzer import FieldAnalysis, FieldAnalyzer
+from dj_lsp.orm.manager_analyzer import ManagerCapabilityAnalyzer
 
 logger = logging.getLogger(__name__)
 
-# Check for Django availability
-DJANGO_AVAILABLE = False
-_apps: Any = None
-_Model: Any = None
+WORKER_TIMEOUT_SECONDS = 60
+# After a failed load, how long completions wait before trying again. A save retries at once.
+RETRY_SECONDS = 30
 
-try:
-    import django
-    from django.apps import apps
-    from django.db.models import Model
-
-    DJANGO_AVAILABLE = True
-    _apps = apps
-    _Model = Model
-except ImportError:
-    django = None
-    logger.debug("Django not available - model loading disabled")
-
-
-def _ensure_django_ready() -> bool:
-    """Ensure Django is set up before accessing app configs."""
-    if not DJANGO_AVAILABLE or django is None or _apps is None:
-        return False
-
-    if _apps.ready:
-        return True
-
-    try:
-        django.setup()
-        return _apps.ready
-    except Exception as e:  # noqa: BLE001 - Django setup and model introspection run the user's app code
-        logger.error("Failed to setup Django before loading models: %s", e)
-        return False
-
-
-def _get_field_analyzer():
-    """Lazy import for FieldAnalyzer to avoid circular imports."""
-    from dj_lsp.orm.field_analyzer import FieldAnalyzer
-
-    return FieldAnalyzer
-
-
-def _get_field_analysis():
-    """Lazy import for FieldAnalysis to avoid circular imports."""
-    from dj_lsp.orm.field_analyzer import FieldAnalysis
-
-    return FieldAnalysis
+# These take a reverse relation's accessor (book_set); every other operation takes its query
+# name (book).
+LOADING_OPERATIONS = frozenset({"select_related", "prefetch_related"})
 
 
 @dataclass
@@ -75,7 +46,7 @@ class ManagerInfo:
     manager_module: str
     is_default: bool
     description: str
-    instance: Any = None
+    operations: set[str] = field(default_factory=set)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary format."""
@@ -97,9 +68,18 @@ class ModelInfo:
     model_name: str
     verbose_name: str
     verbose_name_plural: str | None
-    fields: dict[str, "FieldAnalysis"] = field(default_factory=dict)
+    fields: dict[str, FieldAnalysis] = field(default_factory=dict)
     managers: dict[str, ManagerInfo] = field(default_factory=dict)
     docstring: str | None = None
+
+    def for_operation(self, operation_name: str) -> "ModelInfo":
+        """This model with its fields keyed by the names the operation accepts."""
+        if operation_name not in LOADING_OPERATIONS:
+            return self
+        return replace(
+            self,
+            fields={analysis.accessor or name: analysis for name, analysis in self.fields.items()},
+        )
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary format."""
@@ -119,231 +99,181 @@ class ModelInfo:
         return result
 
 
-class ModelLoader:
-    """Loads and caches Django models for LSP features."""
+# ─────────────────────────────────────────────────────────────
+# IN THE CHILD PROCESS (after django.setup())
+# ─────────────────────────────────────────────────────────────
 
-    def __init__(self) -> None:
-        self.workspace_models_cache: dict[str, dict[str, ModelInfo]] = {}
-        self.workspace_loaded: dict[str, bool] = {}
-        self.models_cache: dict[str, ModelInfo] = {}
-        self.is_loaded: bool = False
-        logger.debug("ModelLoader initialized")
 
-    def load_models(self, workspace_root: str | None = None) -> dict[str, ModelInfo]:
-        """
-        Load all Django models from the project.
+def introspect_models() -> dict[str, ModelInfo]:
+    """Analyze every installed model. Holds only plain values, so the result can be pickled."""
+    from django.apps import apps
 
-        Args:
-            workspace_root: Optional workspace root
-
-        Returns:
-            Dictionary mapping model names to ModelInfo
-        """
-        if not DJANGO_AVAILABLE:
-            logger.warning("Django not available - cannot load models")
-            return {}
-
-        if not _ensure_django_ready():
-            logger.error("Django apps are not ready - cannot load models")
-            return {}
-
-        if self._is_cache_valid(workspace_root):
-            logger.debug("Returning cached models for: %s", workspace_root or "global")
-            return self._get_cache(workspace_root)
-
-        models_info: dict[str, ModelInfo] = {}
-
+    models: dict[str, ModelInfo] = {}
+    for model in apps.get_models():
         try:
-            logger.info("Loading Django models for: %s", workspace_root or "global")
+            models[model.__name__] = _analyze_model(model)
+        except Exception as e:  # noqa: BLE001 - introspecting a model runs the user's app code
+            logger.warning("Could not analyze model %s: %s", model.__name__, e)
+    return models
 
-            for app_config in _apps.get_app_configs():
-                try:
-                    app_models_list = list(app_config.get_models())
-                except Exception as e:  # noqa: BLE001 - Django setup and model introspection run the user's app code
-                    logger.debug("Failed to get models for %s: %s", app_config.label, e)
-                    continue
 
-                for model in app_models_list:
-                    model_name = model.__name__
-                    try:
-                        model_info = self._analyze_model(model, app_config.label)
-                        models_info[model_name] = model_info
-                    except Exception as e:  # noqa: BLE001 - Django setup and model introspection run the user's app code
-                        logger.debug("Failed to analyze model %s: %s", model_name, e)
-                        continue
+def _analyze_model(model: Any) -> ModelInfo:
+    from django.db.models import Field
 
-            self._update_cache(models_info, workspace_root)
-            logger.info("Loaded %d models", len(models_info))
+    opts = model._meta
+    fields = {
+        django_field.name: FieldAnalyzer.analyze_field(django_field)
+        for django_field in opts.get_fields()
+        if isinstance(django_field, Field)
+    }
 
-            return models_info
-
-        except Exception as e:  # noqa: BLE001 - Django setup and model introspection run the user's app code
-            logger.error("Error loading Django models: %s", e)
-            return {}
-
-    def _is_cache_valid(self, workspace_root: str | None = None) -> bool:
-        """Check if cache is valid."""
-        if workspace_root is None:
-            return self.is_loaded and bool(self.models_cache)
-        return (
-            self.workspace_loaded.get(workspace_root, False)
-            and workspace_root in self.workspace_models_cache
+    for relation in opts.related_objects:
+        fields[relation.name] = FieldAnalysis(
+            type="RelatedManager",
+            name=relation.name,
+            verbose_name=relation.name,
+            help_text="",
+            null=False,
+            blank=False,
+            default=None,
+            related_model=relation.related_model.__name__,
+            related_app=relation.related_model._meta.app_label,
+            accessor=relation.get_accessor_name(),
         )
 
-    def _get_cache(self, workspace_root: str | None = None) -> dict[str, ModelInfo]:
-        """Get the cache for workspace."""
-        if workspace_root is None:
-            return self.models_cache
-        return self.workspace_models_cache.get(workspace_root, {})
+    return ModelInfo(
+        app_label=opts.app_label,
+        model_name=model.__name__,
+        verbose_name=str(opts.verbose_name),
+        verbose_name_plural=str(opts.verbose_name_plural),
+        fields=fields,
+        managers=_analyze_managers(model),
+        docstring=str(model.__doc__) if model.__doc__ else None,
+    )
 
-    def _update_cache(
-        self, models_info: dict[str, ModelInfo], workspace_root: str | None = None
-    ) -> None:
-        """Update cache with new model information."""
-        if workspace_root:
-            self.workspace_models_cache[workspace_root] = models_info
-            self.workspace_loaded[workspace_root] = True
-        else:
-            self.models_cache = models_info
-            self.is_loaded = True
 
-    def _analyze_model(self, model: type[Any], app_label: str) -> ModelInfo:
-        """Analyze a Django model."""
-        opts = model._meta
-        model_info = ModelInfo(
-            app_label=app_label,
-            model_name=model.__name__,
-            verbose_name=getattr(opts, "verbose_name", model.__name__),
-            verbose_name_plural=str(getattr(opts, "verbose_name_plural", "")),
-            docstring=str(getattr(model, "__doc__", "")) if model.__doc__ else None,
+def _analyze_managers(model: Any) -> dict[str, ManagerInfo]:
+    managers_map = model._meta.managers_map
+    default_name = model._meta.default_manager_name or next(iter(managers_map), None)
+    analyzer = ManagerCapabilityAnalyzer()
+
+    return {
+        name: ManagerInfo(
+            name=name,
+            type="DefaultManager" if name == default_name else "CustomManager",
+            manager_class=manager.__class__.__name__,
+            manager_module=manager.__class__.__module__,
+            is_default=name == default_name,
+            description=f"{'Default' if name == default_name else 'Custom'} manager for {model.__name__}",
+            operations=set(analyzer.analyze_manager_capabilities(manager)["operations"]),
         )
+        for name, manager in managers_map.items()
+    }
 
-        # Analyze managers
-        self._analyze_managers(model, model_info)
 
-        # Get all forward fields
-        for django_field in model._meta.get_fields():
-            field_name = django_field.name
-            try:
-                from django.db.models import Field as DjangoField
+# ─────────────────────────────────────────────────────────────
+# IN THE SERVER
+# ─────────────────────────────────────────────────────────────
 
-                if isinstance(django_field, DjangoField):
-                    FieldAnalyzer = _get_field_analyzer()
-                    field_analysis = FieldAnalyzer.analyze_field(django_field)
-                    model_info.fields[field_name] = field_analysis
-            except Exception as e:  # noqa: BLE001 - Django setup and model introspection run the user's app code
-                logger.debug("Error analyzing field %s: %s", field_name, e)
-                FieldAnalysisCls = _get_field_analysis()
-                model_info.fields[field_name] = FieldAnalysisCls(
-                    type=django_field.__class__.__name__,
-                    name=field_name,
-                    verbose_name=field_name,
-                    help_text="",
-                    null=False,
-                    blank=False,
-                    default=None,
-                    lookups=[],
-                )
 
-        # Add reverse relations
-        self._add_reverse_relations(model, model_info)
+def find_project_roots(workspace_paths: Iterable[str]) -> list[str]:
+    """The folders to import the project from: where manage.py is, at most one level down."""
+    roots: list[str] = []
+    for workspace_path in workspace_paths:
+        path = Path(workspace_path)
+        if (path / "manage.py").exists():
+            roots.append(str(path))
+            continue
+        nested = sorted(str(manage_py.parent) for manage_py in path.glob("*/manage.py"))
+        roots.extend(nested or [str(path)])
+    return roots
 
-        return model_info
 
-    def _add_reverse_relations(self, model: type[Any], model_info: ModelInfo) -> None:
-        """Add reverse relations to model info."""
-        for related_object in model._meta.related_objects:
-            if hasattr(related_object, "get_accessor_name"):
-                accessor_name = related_object.get_accessor_name()
-                if accessor_name:
-                    FieldAnalysisCls = _get_field_analysis()
-                    field_analysis = FieldAnalysisCls(
-                        type="RelatedManager",
-                        name=accessor_name,
-                        verbose_name=accessor_name,
-                        help_text="",
-                        null=False,
-                        blank=False,
-                        default=None,
-                        lookups=[],
-                        related_model=related_object.related_model.__name__,
-                        related_app=related_object.related_model._meta.app_label,
-                    )
-                    model_info.fields[accessor_name] = field_analysis
-
-    def _analyze_managers(self, model: type[Any], model_info: ModelInfo) -> None:
-        """Analyze managers on a model."""
-        default_manager_name = getattr(model._meta, "default_manager_name", "objects")
-
-        if default_manager_name is None and model._meta.managers_map:
-            default_manager_name = next(iter(model._meta.managers_map.keys()))
-
-        for manager_name, manager_instance in model._meta.managers_map.items():
-            is_default = manager_name == default_manager_name
-            manager_type = "DefaultManager" if is_default else "CustomManager"
-
-            manager_info = ManagerInfo(
-                name=manager_name,
-                type=manager_type,
-                manager_class=manager_instance.__class__.__name__,
-                manager_module=manager_instance.__class__.__module__,
-                is_default=is_default,
-                description=f"{'Default' if is_default else 'Custom'} manager for {model.__name__}",
-                instance=manager_instance,
-            )
-            model_info.managers[manager_name] = manager_info
-
-    def get_model_info(
-        self, model_name: str, workspace_root: str | None = None
-    ) -> ModelInfo | None:
-        """Get model info from cache."""
-        cache = self._ensure_cache_loaded(workspace_root)
-        return cache.get(model_name)
-
-    def _ensure_cache_loaded(self, workspace_root: str | None = None) -> dict[str, ModelInfo]:
-        """Ensure cache is loaded."""
-        if not self._is_cache_valid(workspace_root):
-            self.load_models(workspace_root)
-        return self._get_cache(workspace_root)
-
-    def get_all_models(self, workspace_root: str | None = None) -> list[str]:
-        """Get list of all model names."""
-        cache = self._ensure_cache_loaded(workspace_root)
-        return list(cache.keys())
-
-    def clear_cache(self, workspace_root: str | None = None) -> None:
-        """Clear the model cache."""
-        if workspace_root:
-            self.workspace_models_cache.pop(workspace_root, None)
-            self.workspace_loaded.pop(workspace_root, None)
-        else:
-            self.models_cache.clear()
-            self.is_loaded = False
-        logger.debug("Model cache cleared")
-
-    def reload_models(self, workspace_root: str | None = None) -> dict[str, ModelInfo]:
-        """Force reload models."""
-        self.clear_cache(workspace_root)
-        return self.load_models(workspace_root)
-
-    def get_model_by_name(self, model_name: str, workspace_root: str | None = None) -> Any | None:
-        """Get actual Django model class by name."""
-        model_info = self.get_model_info(model_name, workspace_root)
-        if model_info and DJANGO_AVAILABLE:
-            try:
-                return _apps.get_model(model_info.app_label, model_info.model_name)
-            except Exception as e:  # noqa: BLE001 - Django setup and model introspection run the user's app code
-                logger.debug("Could not get model class for %s: %s", model_name, e)
+def _run_worker(project_roots: list[str]) -> tuple[dict[str, ModelInfo], set[str]] | None:
+    """The project's models and the files Django imported, or None if Django can't be set up."""
+    paths = [path for path in [*sys.path, *project_roots] if path]
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "dj_lsp.orm.model_worker"],
+            # The server's stdin carries LSP messages: the child must not read them.
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(paths)},
+            timeout=WORKER_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        logger.error("Could not load Django models: %s", e)
         return None
 
+    if result.returncode != 0:
+        logger.error("Could not load Django models (the error is above)")
+        return None
+    return pickle.loads(result.stdout)  # noqa: S301 - written by our own child process
 
-# Module-level singleton
-_model_loader_instance: ModelLoader | None = None
 
+class ModelLoader:
+    """Loads the project's models and keeps the last good result."""
 
-def get_model_loader() -> ModelLoader:
-    """Get the shared ModelLoader instance."""
-    global _model_loader_instance
-    if _model_loader_instance is None:
-        _model_loader_instance = ModelLoader()
-    return _model_loader_instance
+    def __init__(self) -> None:
+        self.project_roots: list[str] = []
+        self._models: dict[str, ModelInfo] = {}
+        self._files: set[str] = set()
+        self._loaded = False
+        self._failed = False
+        self._retry_at = 0.0
+        self._refresh_lock = threading.Lock()
+        self._refresh_wanted = False
+        self._refresh_running = False
+
+    def load_models(self) -> dict[str, ModelInfo]:
+        """The project's models by class name. The first call loads them."""
+        if not self._loaded and time.monotonic() >= self._retry_at:
+            self._load()
+        return self._models
+
+    def get_model_info(self, model_name: str) -> ModelInfo | None:
+        """One model by class name."""
+        return self.load_models().get(model_name)
+
+    def file_saved(self, path: str) -> None:
+        """Reload in the background if the file is part of the project, or the last load failed."""
+        if not self._failed and os.path.realpath(path) not in self._files:
+            return
+
+        with self._refresh_lock:
+            self._refresh_wanted = True
+            if self._refresh_running:
+                return
+            self._refresh_running = True
+        threading.Thread(target=self._refresh, name="dj-lsp-models", daemon=True).start()
+
+    def _refresh(self) -> None:
+        """Load until no save has arrived since the last load started."""
+        while True:
+            with self._refresh_lock:
+                if not self._refresh_wanted:
+                    self._refresh_running = False
+                    return
+                self._refresh_wanted = False
+            self._load()
+
+    def _load(self) -> None:
+        if not DJANGO_AVAILABLE:
+            return
+        if not os.environ.get("DJANGO_SETTINGS_MODULE"):
+            logger.warning("DJANGO_SETTINGS_MODULE is not set: no ORM completions")
+            self._retry_at = float("inf")
+            return
+
+        result = _run_worker(self.project_roots)
+        if result is None:
+            # Keep the last good models: the project is often broken for a moment mid-edit.
+            self._failed = True
+            self._retry_at = time.monotonic() + RETRY_SECONDS
+            return
+
+        self._models, self._files = result
+        self._loaded = True
+        self._failed = False
+        logger.info("Loaded %d models", len(self._models))

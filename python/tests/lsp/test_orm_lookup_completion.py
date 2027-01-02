@@ -32,7 +32,7 @@ def test_lookup_completion_has_documentation():
         verbose_name="My Model",
         verbose_name_plural="My Models",
         fields={"name": field_analysis},
-        managers={"objects": MagicMock()},
+        managers={"objects": MagicMock(operations={"filter", "get"})},
     )
 
     model_loader.get_model_info.return_value = model_info

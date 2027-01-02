@@ -1,13 +1,13 @@
 name: release
 
-# Push a tag vX.Y.Z whose version matches python/pyproject.toml and vscode/package.json, and
+# Push a tag X.Y.Z whose version matches python/pyproject.toml and vscode/package.json, and
 # that has a `## X.Y.Z` section in CHANGELOG.md (`just release X.Y.Z` makes all three); that
 # section is the GitHub release's notes.
 # PyPI: trusted publishing; configure the "pypi" environment and this workflow as a trusted
 # publisher on PyPI. VS Code Marketplace: publishes only when the VSCE_PAT secret is set.
 on:
   push:
-    tags: ["v*"]
+    tags: ["[0-9]+.[0-9]+.[0-9]+"]
 
 jobs:
   publish:
@@ -19,9 +19,9 @@ jobs:
     env:
       VSCE_PAT: ${{ secrets.VSCE_PAT }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 20
           cache: npm
@@ -30,11 +30,11 @@ jobs:
         run: |
           python_version=$(python3 -c "import tomllib; print(tomllib.load(open('python/pyproject.toml', 'rb'))['project']['version'])")
           extension_version=$(node -p "require('./vscode/package.json').version")
-          test "v$python_version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != python v$python_version"; exit 1; }
-          test "v$extension_version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != extension v$extension_version"; exit 1; }
+          test "$python_version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != python $python_version"; exit 1; }
+          test "$extension_version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != extension $extension_version"; exit 1; }
       - name: Take the release notes from CHANGELOG.md
         run: |
-          awk -v h="## ${GITHUB_REF_NAME#v}" '$0==h{f=1;next} /^## /{f=0} f' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          awk -v h="## $GITHUB_REF_NAME" '$0==h{f=1;next} /^## /{f=0} f' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" || { echo "CHANGELOG.md has no notes for $GITHUB_REF_NAME"; exit 1; }
       - name: Build sdist and wheel
         working-directory: python

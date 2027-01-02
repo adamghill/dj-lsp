@@ -10,6 +10,7 @@ from typing import Any
 
 from lsprotocol import types
 from pygls.lsp.server import LanguageServer
+from pygls.uris import to_fs_path
 from pygls.workspace import TextDocument
 
 from dj_lsp.catalog import DjangoSetting, SettingsCatalog
@@ -24,10 +25,14 @@ from dj_lsp.orm import (
 )
 from dj_lsp.orm.document_cache import ORMOperation
 from dj_lsp.orm.feature_detection import DJANGO_AVAILABLE
+from dj_lsp.orm.model_loader import find_project_roots
 
 # Set up logging - messages go to stderr which VS Code captures
 logging.basicConfig(level=logging.DEBUG, format="[dj-lsp] %(message)s")
 logger = logging.getLogger(__name__)
+# pygls logs every message in full, and one completion response can be hundreds of KB. A client
+# that doesn't read stderr would hang on it.
+logging.getLogger("pygls").setLevel(logging.WARNING)
 
 # Create the language server
 server = LanguageServer("dj-lsp", "v0.1.0")
@@ -130,6 +135,7 @@ def initialized(params: types.InitializedParams) -> None:
         try:
             logger.info("Initializing ORM features...")
             model_loader = get_model_loader()
+            model_loader.project_roots = find_project_roots(_workspace_paths())
             document_cache = create_document_cache(model_loader)
             orm_completion = get_orm_completion_feature(model_loader, document_cache)
             orm_hover = get_orm_hover_feature(model_loader, document_cache)
@@ -148,6 +154,14 @@ def initialized(params: types.InitializedParams) -> None:
                 logger.warning("Parso parser not available - ORM features limited")
         except Exception as e:  # noqa: BLE001 - ORM setup runs the user's Django project; settings features must still start
             logger.error("Failed to initialize ORM features: %s", e)
+
+
+def _workspace_paths() -> list[str]:
+    """The folders open in the editor."""
+    uris = [folder.uri for folder in server.workspace.folders.values()]
+    if not uris and server.workspace.root_uri:
+        uris = [server.workspace.root_uri]
+    return [path for path in map(to_fs_path, uris) if path]
 
 
 @server.feature(types.WORKSPACE_DID_CHANGE_CONFIGURATION)
@@ -584,8 +598,11 @@ def did_open(params: types.DidOpenTextDocumentParams) -> None:
 
 @server.feature(types.TEXT_DOCUMENT_DID_SAVE)
 def did_save(params: types.DidSaveTextDocumentParams) -> None:
-    """Validate document when saved."""
+    """Validate document when saved, and reload the models if it's part of the project."""
     _validate_document(params.text_document.uri)
+    path = to_fs_path(params.text_document.uri)
+    if model_loader and path:
+        model_loader.file_saved(path)
 
 
 @server.feature(types.TEXT_DOCUMENT_DID_CHANGE)
