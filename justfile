@@ -16,6 +16,10 @@ sync:
 test *ARGS:
     {{ py }} .venv/bin/python -m pytest {{ ARGS }}
 
+# The lines and branches the tests miss: test them, delete them, or leave them on purpose
+coverage *ARGS:
+    {{ py }} .venv/bin/python -m pytest --cov=dj_lsp {{ ARGS }}
+
 # The CI matrix (python x django) locally, via nox + uv. e.g. `just matrix -s tests-3.13`
 matrix *ARGS="-s tests":
     {{ py }} uvx nox {{ ARGS }}

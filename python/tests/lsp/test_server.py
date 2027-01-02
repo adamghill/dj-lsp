@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock
 
 from lsprotocol import types
+from pygls.workspace import TextDocument
 
 from dj_lsp.server import (
     _fetch_configuration,
@@ -13,21 +14,8 @@ from dj_lsp.server import (
 )
 
 
-class MockDocument:
-    def __init__(self, source):
-        self.source = source
-        self.lines = source.splitlines(keepends=True)
-
-    def offset_at_position(self, position: types.Position):
-        offset = 0
-        for i in range(position.line):
-            offset += len(self.lines[i])
-        offset += position.character
-        return offset
-
-
 def test_get_current_context_toplevel():
-    doc = MockDocument("DEBUG = True\n")
+    doc = TextDocument("file:///settings.py", "DEBUG = True\n")
     pos = types.Position(line=0, character=5)
     context, depth = get_current_context(doc, pos)
     assert context is None
@@ -44,7 +32,7 @@ DATABASES = {
     }
 }
 """
-    doc = MockDocument(source)
+    doc = TextDocument("file:///settings.py", source)
     # Inside the empty string on line 5 (1-based line 6)
     # DATABASES = { (line 1)
     #     "default": { (line 2)
@@ -67,7 +55,7 @@ TEMPLATES = [
     }
 ]
 """
-    doc = MockDocument(source)
+    doc = TextDocument("file:///settings.py", source)
     # Inside the empty string on line 4
     pos = types.Position(line=4, character=9)
     context, depth = get_current_context(doc, pos)
@@ -86,7 +74,7 @@ DATABASES = {
     }
 }
 """
-    doc = MockDocument(source)
+    doc = TextDocument("file:///settings.py", source)
     # Inside OPTIONS on line 4
     pos = types.Position(line=4, character=13)
     context, depth = get_current_context(doc, pos)
@@ -107,7 +95,7 @@ TEMPLATES = [
     }
 ]
 """
-    doc = MockDocument(source)
+    doc = TextDocument("file:///settings.py", source)
     # Inside TEMPLATES on line 6 (0-indexed)
     pos = types.Position(line=6, character=9)
     context, depth = get_current_context(doc, pos)
@@ -130,7 +118,7 @@ TEMPLATES = [
     }
 ]
 """
-    doc = MockDocument(source)
+    doc = TextDocument("file:///settings.py", source)
     # Inside TEMPLATES on line 9 (0-indexed)
     pos = types.Position(line=9, character=9)
     context, depth = get_current_context(doc, pos)
@@ -142,7 +130,7 @@ TEMPLATES = [
 def test_completions_not_in_value_context():
     # Context: inside TEMPLATES dictionary, but after a colon (value context)
     source = 'TEMPLATES = [{"NAME": ""}]'
-    doc = MockDocument(source)
+    doc = TextDocument("file:///settings.py", source)
     # Position inside the second set of quotes for NAME value
     # TEMPLATES = [{"NAME": " (line 0, char 23)
     pos = types.Position(line=0, character=23)
@@ -151,7 +139,7 @@ def test_completions_not_in_value_context():
 
     # And verify it is NOT a value context when we ARE supposed to get completions
     source2 = 'TEMPLATES = [{"": ""}]'
-    doc2 = MockDocument(source2)
+    doc2 = TextDocument("file:///settings.py", source2)
     # Position inside the first set of quotes for the key
     pos2 = types.Position(line=0, character=15)
     assert is_value_context(doc2, pos2) is False
@@ -159,7 +147,7 @@ def test_completions_not_in_value_context():
 
 def test_is_value_context_assignment():
     source = 'DEBUG = "'
-    doc = MockDocument(source)
+    doc = TextDocument("file:///settings.py", source)
     pos = types.Position(line=0, character=9)
     assert is_value_context(doc, pos) is True
 
@@ -182,7 +170,7 @@ def test_diagnostics_enabled():
     # Mock the internal protocol workspace to avoid the property setter error
     server.protocol._workspace = MagicMock()
     server.protocol._workspace.get_text_document = MagicMock(
-        return_value=MockDocument("UNKNOWN_SETTING = True")
+        return_value=TextDocument("file:///settings.py", "UNKNOWN_SETTING = True")
     )
     server.text_document_publish_diagnostics = MagicMock()
 
@@ -204,7 +192,7 @@ def test_completion_inside_quotes_nested_no_double_quotes():
 
     # Cursor is at line 0, character 26 (between the last two quotes)
     pos = types.Position(line=0, character=26)
-    doc = MockDocument(source)
+    doc = TextDocument("file:///settings.py", source)
 
     # Mock protocol workspace
     server.protocol._workspace = MagicMock()
@@ -243,7 +231,7 @@ TEMPLATES = [
 """
     # Cursor is at line 5, char 9 (inside the empty string "")
     pos = types.Position(line=5, character=9)
-    doc = MockDocument(source)
+    doc = TextDocument("file:///settings.py", source)
 
     # Mock protocol workspace
     server.protocol._workspace = MagicMock()
@@ -277,7 +265,7 @@ TEMPLATES = [
 """
     # Cursor is inside "BACKEND" (line 3, char 12)
     pos = types.Position(line=3, character=12)
-    doc = MockDocument(source)
+    doc = TextDocument("file:///settings.py", source)
 
     # Mock protocol workspace
     server.protocol._workspace = MagicMock()

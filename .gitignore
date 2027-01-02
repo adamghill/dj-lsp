@@ -8,6 +8,8 @@ build/
 .venv/
 venv/
 .pytest_cache/
+.coverage
+.coverage.*
 .nox/
 
 # VS Code extension - generated/synced files
