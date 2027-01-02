@@ -64,7 +64,7 @@ The unit tests in `tests/lsp/` call handlers directly with a mocked workspace; u
 ### Releasing
 1. Set the same version in `python/pyproject.toml` and `vscode/package.json` (the only places it lives).
 2. `just check` and `just matrix`, then commit.
-3. Push a `vX.Y.Z` tag. `.github/workflows/release.yml` checks the tag against both versions, publishes the wheel and sdist to PyPI (trusted publishing, `pypi` environment), publishes the extension to the VS Code Marketplace when the `VSCE_PAT` secret is set, and creates a GitHub release with the wheel, sdist and `.vsix`.
+3. Push a `X.Y.Z` tag. `.github/workflows/release.yml` checks the tag against both versions, publishes the wheel and sdist to PyPI (trusted publishing, `pypi` environment), publishes the extension to the VS Code Marketplace when the `VSCE_PAT` secret is set, and creates a GitHub release with the wheel, sdist and `.vsix`.
 
 ## 🔍 Dependency & Vendoring Clarity
 This repo has two distinct Python contexts that often confuse agents:
